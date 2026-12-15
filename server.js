@@ -432,12 +432,12 @@ router.get('/', async (req, res) => {
 
         rowsHtml.push(
           '<tr>' +
-          '<td><strong>' + p.name + '</strong>' + (p.stock > 0 ? '<span class="pill pill-stock">مخزون: ' + p.stock + '</span>' : '') + '</td>' +
-          '<td><input type="number" value="' + p.price + '" min="0" step="500" style="width:105px" oninput="updateField(' + idx + ', \'price\', this.value)"></td>' +
-          '<td><input type="number" value="' + p.cost + '" min="0" step="500" style="width:105px" oninput="updateField(' + idx + ', \'cost\', this.value)"></td>' +
+          '<td><strong>' + escapeHtml(p.name) + '</strong>' + (p.stock > 0 ? '<span class="pill pill-stock">مخزون: ' + p.stock + '</span>' : '') + '</td>' +
+          '<td><input type="number" class="hz-num-inp" data-idx="' + idx + '" data-key="price" value="' + p.price + '" min="0" step="500" style="width:105px"></td>' +
+          '<td><input type="number" class="hz-num-inp" data-idx="' + idx + '" data-key="cost" value="' + p.cost + '" min="0" step="500" style="width:105px"></td>' +
           '<td style="font-weight:800;color:' + (r.netProfit > 0 ? 'var(--ok)' : 'var(--err)') + '">' + r.netProfit.toLocaleString() + ' د.ع</td>' +
           '<td>' + r.breakEvenCpa.toLocaleString() + ' د.ع</td>' +
-          '<td><span style="font-weight:800;color:var(--hz);margin-inline-end:6px;">' + r.suggestedPrice.toLocaleString() + ' د.ع</span><button type="button" class="btn btn-soft" onclick="applyPrice(' + idx + ',' + r.suggestedPrice + ')">تطبيق</button></td>' +
+          '<td><span style="font-weight:800;color:var(--hz);margin-inline-end:6px;">' + r.suggestedPrice.toLocaleString() + ' د.ع</span><button type="button" class="btn btn-soft hz-apply-btn" data-idx="' + idx + '" data-price="' + r.suggestedPrice + '">تطبيق</button></td>' +
           '<td><span class="pill ' + r.status.cls + '">' + r.status.label + '</span></td>' +
           '</tr>'
         );
@@ -456,17 +456,32 @@ router.get('/', async (req, res) => {
       notifyResize();
     }
 
-    window.updateField = function(idx, key, val) {
-      products[idx][key] = Number(val || 0);
-      saveOverrides();
-      render();
-    };
+    function escapeHtml(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
 
-    window.applyPrice = function(idx, price) {
-      products[idx].price = Number(price || 0);
+    document.getElementById('calcBody').addEventListener('input', function(e) {
+      const el = e.target;
+      if (!el.classList.contains('hz-num-inp')) return;
+      const idx = Number(el.dataset.idx);
+      const key = el.dataset.key;
+      products[idx][key] = Number(el.value || 0);
       saveOverrides();
       render();
-    };
+    });
+
+    document.getElementById('calcBody').addEventListener('click', function(e) {
+      const btn = e.target.closest('.hz-apply-btn');
+      if (!btn) return;
+      const idx = Number(btn.dataset.idx);
+      products[idx].price = Number(btn.dataset.price || 0);
+      saveOverrides();
+      render();
+    });
 
     document.querySelectorAll('.tab-btn').forEach(btn => {
       btn.addEventListener('click', () => {
