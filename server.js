@@ -155,26 +155,43 @@ async function refreshStoreData() {
   }
 }
 
+function extractLabel(val, fallback) {
+  if (typeof val === 'string' && val.trim()) return val.trim();
+  if (val && typeof val === 'object') {
+    const picked = val.ar || val.en || Object.values(val)[0];
+    if (typeof picked === 'string' && picked.trim()) return picked.trim();
+  }
+  return fallback;
+}
+
+function buildStatePayload() {
+  const normalizedProducts = (stateStore.products || []).map((p, idx) => ({
+    id: p.id !== undefined ? p.id : idx + 1,
+    name: extractLabel(p.title !== undefined ? p.title : p.name, `منتج #${idx + 1}`),
+    price: Number(p.price || p.sale_price || 0),
+    cost: Number(p.cost || p.purchase_price || 0),
+    stock: Number(p.qty_available_in_inventory ?? p.stock ?? p.quantity ?? 0),
+  }));
+
+  const orders = stateStore.orders || [];
+  const totalOrderValue = orders.reduce((acc, o) => acc + Number(o.total_cost || 0), 0);
+  const avgOrderValue = orders.length ? Math.round(totalOrderValue / orders.length) : 0;
+
+  return {
+    connected: Boolean(stateStore.accessToken),
+    store: stateStore.storeInfo,
+    products: normalizedProducts,
+    ordersCount: orders.length,
+    avgOrderValue,
+    webhookEventsCount: stateStore.webhookEvents.length,
+  };
+}
+
 router.get('/api/state', async (_req, res) => {
   if (stateStore.accessToken) {
     try { await refreshStoreData(); } catch (_) {}
   }
-
-  const normalizedProducts = (stateStore.products || []).map((p, idx) => ({
-    id: p.id !== undefined ? p.id : idx + 1,
-    name: p.name || p.title || `Product #${idx + 1}`,
-    price: Number(p.price || p.sale_price || 0),
-    cost: Number(p.cost || p.purchase_price || 0),
-    stock: Number(p.stock || p.quantity || 0),
-  }));
-
-  res.json({
-    connected: Boolean(stateStore.accessToken),
-    store: stateStore.storeInfo,
-    products: normalizedProducts,
-    ordersCount: stateStore.orders.length,
-    webhookEventsCount: stateStore.webhookEvents.length,
-  });
+  res.json(buildStatePayload());
 });
 
 router.get('/', async (req, res) => {
@@ -192,7 +209,8 @@ router.get('/', async (req, res) => {
   }
 
   const isEmbedded = req.query.embedded === '1';
-  const storeName = stateStore.storeInfo?.vendor_company?.name || '';
+  const initialState = buildStatePayload();
+  const storeName = initialState.store?.vendor_company?.name || '';
 
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(`<!DOCTYPE html>
@@ -263,8 +281,9 @@ router.get('/', async (req, res) => {
       </div>
 
       <div class="kpis">
-        <div class="kpi"><div class="kpi-lbl">حالة الربط</div><div class="kpi-val" style="font-size:16px;color:${stateStore.accessToken ? 'var(--ok)' : 'var(--hz)'};">${stateStore.accessToken ? 'متصل بمتجر حيّز' : 'وضع المعاينة التفاعلية'}</div></div>
+        <div class="kpi"><div class="kpi-lbl">حالة الربط</div><div class="kpi-val" style="font-size:16px;color:${stateStore.accessToken ? 'var(--ok)' : 'var(--hz)'};">${stateStore.accessToken ? ('متصل: ' + (storeName || 'متجر حيّز')) : 'وضع المعاينة التفاعلية'}</div></div>
         <div class="kpi"><div class="kpi-lbl">المنتجات المحلّلة</div><div class="kpi-val" id="kpiCount">0</div></div>
+        <div class="kpi"><div class="kpi-lbl">الطلبات المسحوبة (متوسط السلة)</div><div class="kpi-val" style="font-size:16px;">${initialState.ordersCount} طلب (${initialState.avgOrderValue.toLocaleString()} د.ع)</div></div>
         <div class="kpi"><div class="kpi-lbl">متوسط صافي الربح/طلب</div><div class="kpi-val" id="kpiAvgProfit">0 د.ع</div></div>
         <div class="kpi"><div class="kpi-lbl">تنبيهات التسعير</div><div class="kpi-val" id="kpiAlerts" style="color:var(--err);">0</div></div>
       </div>
@@ -288,6 +307,7 @@ router.get('/', async (req, res) => {
 
   <script>
     const BASE_PATH = ${JSON.stringify(BASE_PATH)};
+    const INITIAL_STATE = ${JSON.stringify(initialState)};
     const sampleProducts = [
       { id: 1, name: 'عطر رجالي فاخر 100مل', price: 35000, cost: 14000 },
       { id: 2, name: 'ساعة ذكية رياضية Pro', price: 45000, cost: 24000 },
@@ -295,17 +315,18 @@ router.get('/', async (req, res) => {
       { id: 4, name: 'حقيبة ظهر جلدية للعمل', price: 39000, cost: 17000 }
     ];
 
-    let products = [];
+    let products = (INITIAL_STATE.products && INITIAL_STATE.products.length) ? INITIAL_STATE.products : sampleProducts;
 
     async function loadState() {
+      render();
       try {
         const res = await fetch(BASE_PATH + '/api/state');
         const data = await res.json();
-        products = (data.products && data.products.length) ? data.products : sampleProducts;
-      } catch (_) {
-        products = sampleProducts;
-      }
-      render();
+        if (data.products && data.products.length) {
+          products = data.products;
+          render();
+        }
+      } catch (_) {}
     }
 
     function calcRow(p) {
