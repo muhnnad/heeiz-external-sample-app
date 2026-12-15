@@ -1,16 +1,18 @@
 const crypto = require('crypto');
+const http = require('http');
+const https = require('https');
 const express = require('express');
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || 3910;
+const BASE_PATH = (process.env.BASE_PATH || '').replace(/\/$/, '');
 
 const HEEIZ_BASE_URL = (process.env.HEEIZ_BASE_URL || 'https://app.heeiz.net').replace(/\/$/, '');
 const CLIENT_ID = process.env.HEEIZ_CLIENT_ID || '';
 const CLIENT_SECRET = process.env.HEEIZ_CLIENT_SECRET || '';
-const REDIRECT_URI = process.env.HEEIZ_REDIRECT_URI || `http://localhost:${PORT}/oauth/callback`;
+const REDIRECT_URI = process.env.HEEIZ_REDIRECT_URI || `http://localhost:${PORT}${BASE_PATH}/oauth/callback`;
 const WEBHOOK_SECRET = process.env.HEEIZ_WEBHOOK_SECRET || '';
 
-// In-memory store for OAuth tokens, synced Heeiz catalog/orders, and webhook events
 const stateStore = {
   accessToken: null,
   storeInfo: null,
@@ -19,17 +21,45 @@ const stateStore = {
   webhookEvents: [],
 };
 
+function requestJson(urlString, options = {}) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(urlString);
+    const transport = parsed.protocol === 'https:' ? https : http;
+    const req = transport.request(
+      parsed,
+      {
+        method: options.method || 'GET',
+        headers: options.headers || {},
+      },
+      (res) => {
+        let raw = '';
+        res.on('data', (chunk) => { raw += chunk; });
+        res.on('end', () => {
+          let data = null;
+          try { data = raw ? JSON.parse(raw) : {}; } catch (_) { data = { raw }; }
+          resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, data });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (options.body) req.write(options.body);
+    req.end();
+  });
+}
+
 app.use(express.json({
   verify: (req, _res, buf) => {
     req.rawBody = buf;
   },
 }));
 
-app.get('/health', (_req, res) => {
+const router = express.Router();
+
+router.get('/health', (_req, res) => {
   res.json({ ok: true, service: 'heeiz-profit-pricing-studio', connected: Boolean(stateStore.accessToken) });
 });
 
-app.get('/connect', (_req, res) => {
+router.get('/connect', (_req, res) => {
   if (!CLIENT_ID) {
     return res.status(400).send('HEEIZ_CLIENT_ID is not configured.');
   }
@@ -43,14 +73,14 @@ app.get('/connect', (_req, res) => {
   return res.redirect(authorizeUrl.toString());
 });
 
-app.get('/oauth/callback', async (req, res) => {
+router.get('/oauth/callback', async (req, res) => {
   const { code } = req.query;
   if (!code) {
     return res.status(400).send('Missing OAuth authorization code.');
   }
 
   try {
-    const tokenRes = await fetch(`${HEEIZ_BASE_URL}/api/marketplace/oauth/token`, {
+    const tokenRes = await requestJson(`${HEEIZ_BASE_URL}/api/marketplace/oauth/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
@@ -62,20 +92,19 @@ app.get('/oauth/callback', async (req, res) => {
       }),
     });
 
-    const tokenData = await tokenRes.json();
-    if (!tokenRes.ok || !tokenData.access_token) {
-      return res.status(400).send(`<pre>Token exchange failed:\n${JSON.stringify(tokenData, null, 2)}</pre>`);
+    if (!tokenRes.ok || !tokenRes.data.access_token) {
+      return res.status(400).send(`<pre>Token exchange failed:\n${JSON.stringify(tokenRes.data, null, 2)}</pre>`);
     }
 
-    stateStore.accessToken = tokenData.access_token;
+    stateStore.accessToken = tokenRes.data.access_token;
     await refreshStoreData();
-    return res.redirect('/');
+    return res.redirect(`${BASE_PATH || '/'}`);
   } catch (err) {
     return res.status(500).send(`OAuth error: ${err.message}`);
   }
 });
 
-app.post('/webhooks/heeiz', (req, res) => {
+router.post('/webhooks/heeiz', (req, res) => {
   const sig = req.get('X-Heeiz-Signature') || '';
   if (WEBHOOK_SECRET && req.rawBody) {
     const expected = crypto.createHmac('sha256', WEBHOOK_SECRET).update(req.rawBody).digest('hex');
@@ -86,7 +115,7 @@ app.post('/webhooks/heeiz', (req, res) => {
 
   stateStore.webhookEvents.unshift({
     receivedAt: new Date().toISOString(),
-    event: req.body?.event || req.get('X-Heeiz-Event') || 'order.updated',
+    event: (req.body && req.body.event) || req.get('X-Heeiz-Event') || 'order.updated',
     payload: req.body,
   });
   stateStore.webhookEvents = stateStore.webhookEvents.slice(0, 20);
@@ -102,33 +131,31 @@ async function refreshStoreData() {
   };
 
   const [meRes, ordersRes, productsRes] = await Promise.all([
-    fetch(`${HEEIZ_BASE_URL}/api/marketplace/me`, { headers }),
-    fetch(`${HEEIZ_BASE_URL}/api/marketplace/orders?per_page=25`, { headers }),
-    fetch(`${HEEIZ_BASE_URL}/api/marketplace/products?per_page=25`, { headers }),
+    requestJson(`${HEEIZ_BASE_URL}/api/marketplace/me`, { headers }),
+    requestJson(`${HEEIZ_BASE_URL}/api/marketplace/orders?per_page=25`, { headers }),
+    requestJson(`${HEEIZ_BASE_URL}/api/marketplace/products?per_page=25`, { headers }),
   ]);
 
-  if (meRes.ok) stateStore.storeInfo = await meRes.json();
+  if (meRes.ok) stateStore.storeInfo = meRes.data;
   if (ordersRes.ok) {
-    const o = await ordersRes.json();
-    stateStore.orders = o.data || o.orders || [];
+    stateStore.orders = ordersRes.data.data || ordersRes.data.orders || [];
   }
   if (productsRes.ok) {
-    const p = await productsRes.json();
-    stateStore.products = p.data || p.products || [];
+    stateStore.products = productsRes.data.data || productsRes.data.products || [];
   }
 }
 
-app.get('/api/state', async (_req, res) => {
+router.get('/api/state', async (_req, res) => {
   if (stateStore.accessToken) {
     try { await refreshStoreData(); } catch (_) {}
   }
 
   const normalizedProducts = (stateStore.products || []).map((p, idx) => ({
-    id: p.id ?? idx + 1,
+    id: p.id !== undefined ? p.id : idx + 1,
     name: p.name || p.title || `Product #${idx + 1}`,
-    price: Number(p.price ?? p.sale_price ?? 0),
-    cost: Number(p.cost ?? p.purchase_price ?? 0),
-    stock: Number(p.stock ?? p.quantity ?? 0),
+    price: Number(p.price || p.sale_price || 0),
+    cost: Number(p.cost || p.purchase_price || 0),
+    stock: Number(p.stock || p.quantity || 0),
   }));
 
   res.json({
@@ -140,7 +167,7 @@ app.get('/api/state', async (_req, res) => {
   });
 });
 
-app.get('/', async (_req, res) => {
+router.get('/', async (_req, res) => {
   if (stateStore.accessToken) {
     try { await refreshStoreData(); } catch (_) {}
   }
@@ -161,7 +188,6 @@ app.get('/', async (_req, res) => {
     .hero { background:linear-gradient(135deg,#064B50,#0D7377,#01698F); color:#fff; border-radius:16px; padding:22px 26px; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:16px; margin-bottom:18px; }
     .btn { display:inline-flex; align-items:center; gap:6px; height:38px; padding:0 16px; border-radius:10px; font-family:inherit; font-size:13px; font-weight:700; text-decoration:none; border:0; cursor:pointer; }
     .btn-light { background:#fff; color:var(--hz-dark); }
-    .btn-primary { background:var(--hz); color:#fff; }
     .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin-bottom:18px; }
     .kpi { background:#fff; border:1px solid var(--border); border-radius:14px; padding:14px 16px; }
     .kpi-lbl { font-size:12px; color:var(--muted); font-weight:700; }
@@ -184,13 +210,13 @@ app.get('/', async (_req, res) => {
   <div class="wrap">
     <div class="hero">
       <div>
-        <div style="font-size:12px;opacity:.85;">Heeiz Profit &amp; Pricing Studio • متزامن مع Open API</div>
+        <div style="font-size:12px;opacity:.85;">Heeiz Profit &amp; Pricing Studio • تطبيق خارجي مستضاف من GitHub</div>
         <h1 style="margin:4px 0 2px;font-size:22px;">حاسبة تسعير المنتجات وصافي ربح الـ COD</h1>
         <div style="font-size:13px;opacity:.85;">احسب صافي الربح الحقيقي ونقطة تعادل الإعلانات لكل منتج بعد خصم التوصيل والمرتجعات.</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button type="button" id="exportCsvBtn" class="btn btn-light">تصدير CSV</button>
-        <a href="/connect" class="btn btn-light">${stateStore.accessToken ? 'متصل بمتجر حيّز ✓' : 'ربط متجر حيّز (OAuth)'}</a>
+        <a href="${BASE_PATH}/connect" class="btn btn-light">${stateStore.accessToken ? 'متصل بمتجر حيّز ✓' : 'ربط متجر حيّز (OAuth)'}</a>
       </div>
     </div>
 
@@ -239,6 +265,7 @@ app.get('/', async (_req, res) => {
   </div>
 
   <script>
+    const BASE_PATH = ${JSON.stringify(BASE_PATH)};
     const sampleProducts = [
       { id: 1, name: 'عطر رجالي فاخر 100مل', price: 35000, cost: 14000 },
       { id: 2, name: 'ساعة ذكية رياضية Pro', price: 45000, cost: 24000 },
@@ -250,7 +277,7 @@ app.get('/', async (_req, res) => {
 
     async function loadState() {
       try {
-        const res = await fetch('/api/state');
+        const res = await fetch(BASE_PATH + '/api/state');
         const data = await res.json();
         products = (data.products && data.products.length) ? data.products : sampleProducts;
       } catch (_) {
@@ -266,7 +293,6 @@ app.get('/', async (_req, res) => {
       const target = Math.min(0.8, Math.max(0.05, Number(document.getElementById('targetMargin').value || 25) / 100));
       const deliverRate = 1 - rto;
 
-      // Effective cost per delivered order includes wasted ad & delivery on returned orders
       const effectiveAdAndDelivery = deliverRate > 0 ? (ad + delivery) / deliverRate : (ad + delivery);
       const netProfit = Math.round(p.price - p.cost - effectiveAdAndDelivery);
       const breakEvenCpa = Math.max(0, Math.round((p.price - p.cost) * deliverRate - delivery));
@@ -331,6 +357,8 @@ app.get('/', async (_req, res) => {
 </html>`);
 });
 
-app.listen(PORT, () => {
-  console.log(`Heeiz Profit & Pricing Studio listening on http://localhost:${PORT}`);
+app.use(BASE_PATH || '/', router);
+
+app.listen(PORT, '127.0.0.1', () => {
+  console.log(`Heeiz Profit & Pricing Studio listening on http://127.0.0.1:${PORT}${BASE_PATH}`);
 });
