@@ -80,7 +80,7 @@ router.get('/oauth/callback', async (req, res) => {
   }
 
   try {
-    const tokenRes = await requestJson(`${HEEIZ_BASE_URL}/api/marketplace/oauth/token`, {
+    const tokenRes = await requestJson(`${HEEIZ_BASE_URL}/api/v1/marketplace/oauth/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
@@ -131,9 +131,9 @@ async function refreshStoreData() {
   };
 
   const [meRes, ordersRes, productsRes] = await Promise.all([
-    requestJson(`${HEEIZ_BASE_URL}/api/marketplace/me`, { headers }),
-    requestJson(`${HEEIZ_BASE_URL}/api/marketplace/orders?per_page=25`, { headers }),
-    requestJson(`${HEEIZ_BASE_URL}/api/marketplace/products?per_page=25`, { headers }),
+    requestJson(`${HEEIZ_BASE_URL}/api/v1/marketplace/me`, { headers }),
+    requestJson(`${HEEIZ_BASE_URL}/api/v1/marketplace/orders?per_page=25`, { headers }),
+    requestJson(`${HEEIZ_BASE_URL}/api/v1/marketplace/products?per_page=25`, { headers }),
   ]);
 
   if (meRes.ok) stateStore.storeInfo = meRes.data;
@@ -167,10 +167,12 @@ router.get('/api/state', async (_req, res) => {
   });
 });
 
-router.get('/', async (_req, res) => {
+router.get('/', async (req, res) => {
   if (stateStore.accessToken) {
     try { await refreshStoreData(); } catch (_) {}
   }
+
+  const isEmbedded = req.query.embedded === '1';
 
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(`<!DOCTYPE html>
@@ -183,8 +185,8 @@ router.get('/', async (_req, res) => {
   <style>
     :root { --hz:#0D7377; --hz-dark:#064B50; --bg:#F7FAFA; --text:#172B2C; --muted:#718184; --border:#E5ECEC; --ok:#16865B; --warn:#D97706; --err:#D94848; }
     * { box-sizing:border-box; }
-    body { margin:0; font-family:'Cairo',sans-serif; background:var(--bg); color:var(--text); padding:24px 16px; }
-    .wrap { max-width:1120px; margin:0 auto; }
+    body { margin:0; font-family:'Cairo',sans-serif; background:${isEmbedded ? 'transparent' : 'var(--bg)'}; color:var(--text); padding:${isEmbedded ? '4px 0 12px' : '24px 16px'}; }
+    .wrap { max-width:${isEmbedded ? '100%' : '1120px'}; margin:0 auto; }
     .hero { background:linear-gradient(135deg,#064B50,#0D7377,#01698F); color:#fff; border-radius:16px; padding:22px 26px; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:16px; margin-bottom:18px; }
     .btn { display:inline-flex; align-items:center; gap:6px; height:38px; padding:0 16px; border-radius:10px; font-family:inherit; font-size:13px; font-weight:700; text-decoration:none; border:0; cursor:pointer; }
     .btn-light { background:#fff; color:var(--hz-dark); }
@@ -327,6 +329,10 @@ router.get('/', async (_req, res) => {
       document.getElementById('kpiCount').textContent = products.length;
       document.getElementById('kpiAvgProfit').textContent = (products.length ? Math.round(sumProfit / products.length) : 0).toLocaleString() + ' د.ع';
       document.getElementById('kpiAlerts').textContent = alerts;
+
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'hz-app-resize', height: document.documentElement.scrollHeight + 16 }, '*');
+      }
     }
 
     window.updateField = function(idx, key, val) {
