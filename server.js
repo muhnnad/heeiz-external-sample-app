@@ -525,7 +525,7 @@ router.get('/', async (req, res) => {
         const r = calcRow(p);
         rows.push([p.name, p.stock || 0, p.price, p.cost, r.netProfit, r.breakEvenCpa, r.suggestedPrice, r.status.label]);
       });
-      const csv = '\uFEFF' + rows.map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\n');
+      const csv = '\\uFEFF' + rows.map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\\n');
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
       a.download = 'heeiz-profit-pricing.csv';
