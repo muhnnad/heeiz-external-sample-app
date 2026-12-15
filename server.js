@@ -59,9 +59,12 @@ router.get('/health', (_req, res) => {
   res.json({ ok: true, service: 'heeiz-profit-pricing-studio', connected: Boolean(stateStore.accessToken) });
 });
 
-router.get('/connect', (_req, res) => {
+router.get('/connect', (req, res) => {
   if (!CLIENT_ID) {
     return res.status(400).send('HEEIZ_CLIENT_ID is not configured.');
+  }
+  if (req.query.embedded === '1') {
+    res.setHeader('Set-Cookie', 'hz_embedded=1; Path=/; SameSite=Lax');
   }
   const state = crypto.randomBytes(16).toString('hex');
   const authorizeUrl = new URL(`${HEEIZ_BASE_URL}/ar/vendor/apps/oauth/authorize`);
@@ -73,6 +76,21 @@ router.get('/connect', (_req, res) => {
   return res.redirect(authorizeUrl.toString());
 });
 
+async function exchangeOAuthCode(code) {
+  const tokenRes = await requestJson(`${HEEIZ_BASE_URL}/api/v1/marketplace/oauth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      grant_type: 'authorization_code',
+      client_id: CLIENT_ID,
+      client_secret: CLIENT_SECRET,
+      redirect_uri: REDIRECT_URI,
+      code,
+    }),
+  });
+  return tokenRes;
+}
+
 router.get('/oauth/callback', async (req, res) => {
   const { code } = req.query;
   if (!code) {
@@ -80,25 +98,17 @@ router.get('/oauth/callback', async (req, res) => {
   }
 
   try {
-    const tokenRes = await requestJson(`${HEEIZ_BASE_URL}/api/v1/marketplace/oauth/token`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        grant_type: 'authorization_code',
-        client_id: CLIENT_ID,
-        client_secret: CLIENT_SECRET,
-        redirect_uri: REDIRECT_URI,
-        code,
-      }),
-    });
-
+    const tokenRes = await exchangeOAuthCode(code);
     if (!tokenRes.ok || !tokenRes.data.access_token) {
       return res.status(400).send(`<pre>Token exchange failed:\n${JSON.stringify(tokenRes.data, null, 2)}</pre>`);
     }
 
     stateStore.accessToken = tokenRes.data.access_token;
     await refreshStoreData();
-    return res.redirect(`${BASE_PATH || '/'}`);
+
+    const cookies = req.headers.cookie || '';
+    const wasEmbedded = cookies.includes('hz_embedded=1');
+    return res.redirect(`${BASE_PATH || '/'}${wasEmbedded ? '?embedded=1' : ''}`);
   } catch (err) {
     return res.status(500).send(`OAuth error: ${err.message}`);
   }
@@ -168,11 +178,21 @@ router.get('/api/state', async (_req, res) => {
 });
 
 router.get('/', async (req, res) => {
+  if (req.query.launch_code && CLIENT_ID && CLIENT_SECRET) {
+    try {
+      const tokenRes = await exchangeOAuthCode(String(req.query.launch_code));
+      if (tokenRes.ok && tokenRes.data.access_token) {
+        stateStore.accessToken = tokenRes.data.access_token;
+      }
+    } catch (_) {}
+  }
+
   if (stateStore.accessToken) {
     try { await refreshStoreData(); } catch (_) {}
   }
 
   const isEmbedded = req.query.embedded === '1';
+  const storeName = stateStore.storeInfo?.vendor_company?.name || '';
 
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.send(`<!DOCTYPE html>
@@ -218,7 +238,7 @@ router.get('/', async (req, res) => {
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button type="button" id="exportCsvBtn" class="btn btn-light">تصدير CSV</button>
-        <a href="${BASE_PATH}/connect" class="btn btn-light">${stateStore.accessToken ? 'متصل بمتجر حيّز ✓' : 'ربط متجر حيّز (OAuth)'}</a>
+        <a href="${BASE_PATH}/connect${isEmbedded ? '?embedded=1' : ''}" class="btn btn-light">${stateStore.accessToken ? ('متصل: ' + (storeName || 'متجر حيّز') + ' ✓') : 'ربط متجر حيّز (OAuth)'}</a>
       </div>
     </div>
 
